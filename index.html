@@ -39,8 +39,9 @@ details{margin-top:30px;text-align:left}
     <input id="clientId" placeholder="....apps.googleusercontent.com">
     <p>기도 제목 목록 (첫 연결 후 표시)</p>
     <select id="list"></select>
-    <p>다음에 읽을 곳</p>
+    <p>다음에 읽을 곳 (모든 기기 공유)</p>
     <select id="next"></select>
+    <p id="syncState"></p>
     <p>목소리 (폰에 있는 한국어 음성)</p>
     <select id="voice"></select>
     <p>음높이 <span id="pitchVal"></span> (낮을수록 차분)</p>
@@ -65,7 +66,8 @@ details{margin-top:30px;text-align:left}
 <script>
 const BOOKS=("창세기,출애굽기,레위기,민수기,신명기,여호수아기,사사기,룻기,사무엘기상,사무엘기하,열왕기상,열왕기하,역대지상,역대지하,에스라기,느헤미야기,에스더기,욥기,시편,잠언,전도서,아가,이사야서,예레미야서,예레미야애가,에스겔서,다니엘서,호세아서,요엘서,아모스서,오바댜서,요나서,미가서,나훔서,하박국서,스바냐서,학개서,스가랴서,말라기서,마태복음서,마가복음서,누가복음서,요한복음서,사도행전,로마서,고린도전서,고린도후서,갈라디아서,에베소서,빌립보서,골로새서,데살로니가전서,데살로니가후서,디모데전서,디모데후서,디도서,빌레몬서,히브리서,야고보서,베드로전서,베드로후서,요한1서,요한2서,요한3서,유다서,요한계시록").split(",");
 const ALIAS={"여호수아":"여호수아기","마태복음":"마태복음서","마가복음":"마가복음서","누가복음":"누가복음서","요한복음":"요한복음서","요한일서":"요한1서","요한이서":"요한2서","요한삼서":"요한3서"};
-const SCOPE="https://www.googleapis.com/auth/tasks.readonly https://www.googleapis.com/auth/drive.readonly";
+const SCOPE="https://www.googleapis.com/auth/tasks.readonly https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.appdata";
+const CLIENT_ID="907965222526-at48m1buvohs36pkjhl7p894rim653lr.apps.googleusercontent.com";
 const ANSWER_MS=10000;
 const $=id=>document.getElementById(id);
 const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
@@ -233,6 +235,37 @@ async function read(lines,s){
   for(const l of lines)await say(l,s);
 }
 
+/* 읽은 곳을 구글 드라이브의 앱 전용 숨김 공간에 저장해 기기끼리 공유 (나중에 저장한 값 우선) */
+let syncFile=null,syncChain=Promise.resolve();
+async function drive(url,opt={}){
+  const r=await fetch(url,{...opt,headers:{Authorization:"Bearer "+token,...opt.headers}});
+  if(!r.ok){if(r.status===401)token=null;throw new Error("진도 공유 오류 "+r.status)}
+  return r.json();
+}
+async function syncNow(){
+  const base="https://www.googleapis.com/drive/v3/files";
+  const q=encodeURIComponent("name='progress.json'");
+  const found=(await drive(`${base}?spaces=appDataFolder&q=${q}&orderBy=modifiedTime desc&fields=files(id)`)).files;
+  syncFile=found.length?found[0].id:null;
+  const remote=syncFile?await drive(`${base}/${syncFile}?alt=media`):null;
+  const at=+store.get("nextAt")||0;
+  if(remote&&remote.next&&remote.at>at){
+    store.set("next",remote.next);store.set("nextAt",remote.at);
+    if(bible.some(c=>keyOf(c)===remote.next))$("next").value=remote.next;
+  }else if(at&&(!remote||at>remote.at)){
+    if(!syncFile)syncFile=(await drive(base,{method:"POST",headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({name:"progress.json",parents:["appDataFolder"]})})).id;
+    await drive(`https://www.googleapis.com/upload/drive/v3/files/${syncFile}?uploadType=media`,{method:"PATCH",
+      headers:{"Content-Type":"application/json"},body:JSON.stringify({next:store.get("next"),at})});
+  }
+}
+/* 실패해도 낭독은 계속하고, 다음 기회에 다시 맞춤 */
+function sync(){
+  return syncChain=syncChain.then(syncNow).then(()=>$("syncState").textContent="진도 공유: 완료",
+    e=>$("syncState").textContent="진도 공유 안 됨 (이 기기에는 저장됨): "+e.message);
+}
+function saveNext(k){$("next").value=k;store.set("next",k);store.set("nextAt",Date.now())}
+
 /* 음성 */
 const alive=s=>{if(s!==session)throw "stopped"};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -350,6 +383,7 @@ async function flow(pos,s){
   }
   $("status").textContent="성경을 불러오는 중…";
   await loadBible();alive(s);
+  await sync();alive(s);
   const mark=()=>Math.max(0,bible.findIndex(c=>keyOf(c)===$("next").value));
   if(i===undefined)i=mark();
   for(i=Math.min(Math.max(i,0),bible.length-1);;i++){
@@ -358,7 +392,7 @@ async function flow(pos,s){
     await read(c.verses.map(v=>v.replace(/\[[^\]]*\]/g,"").trim()).filter(Boolean),s);
     const n=bible[i+1];
     /* 읽은 곳 저장: 지난 장을 다시 들어도 진도는 뒤로 가지 않음 */
-    if(i+1>mark()){const k=keyOf(n||c);$("next").value=k;store.set("next",k)}
+    if(i+1>mark()){saveNext(keyOf(n||c));sync()}
     if(!n){await say("저장된 본문의 마지막 장입니다.",s);return}
     await say("더 읽어드릴까요?",s);
     if(!await ask(YES,ANSWER_MS,s,"예"))return;
@@ -424,14 +458,17 @@ $("preview2").onclick=async()=>{
 };
 $("yes").onclick=()=>{if(paused)setPaused(false);if(asking)asking.answer(true)};
 $("connect").onclick=async()=>{
-  try{await getToken();await loadLists();await loadBible();$("status").textContent=`연결 완료: 성경 ${bible.length}개 장`}
+  try{await getToken();await loadLists();await loadBible();await sync();$("status").textContent=`연결 완료: 성경 ${bible.length}개 장`}
   catch(e){$("status").textContent=e.message}
 };
 $("list").onchange=e=>store.set("list",e.target.value);
-$("next").onchange=e=>store.set("next",e.target.value);
+$("next").onchange=async e=>{
+  const k=e.target.value;saveNext(k);
+  try{await getToken();await sync()}catch(err){$("syncState").textContent=err.message}
+};
 document.addEventListener("visibilitychange",()=>{if(document.hidden&&running&&Date.now()<tokenExp)finish("화면이 꺼지거나 가려져 멈췄습니다")});
-$("clientId").value=store.get("clientId")||"";
-if(!$("clientId").value)$("settings").open=true;
+$("clientId").value=store.get("clientId")||CLIENT_ID;
+if(!store.get("list"))$("settings").open=true;
 </script>
 </body>
 </html>
