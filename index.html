@@ -39,6 +39,14 @@ details{margin-top:30px;text-align:left}
     <p>속도 <span id="rateVal"></span></p>
     <input id="rate" type="range" min="0.6" max="1.1" step="0.05">
     <button id="preview">목소리 미리 듣기</button>
+    <hr>
+    <p>Chirp 3 HD API 키 (비우면 폰 음성 사용)</p>
+    <input id="ttsKey" type="password" autocomplete="off" placeholder="AIza...">
+    <p>Chirp 목소리 (속도 조절만 적용)</p>
+    <select id="hdVoice"></select>
+    <p id="usage"></p>
+    <button id="preview2">Chirp 목소리 미리 듣기</button>
+    <hr>
     <button id="connect">구글 연결·목록 불러오기</button>
   </details>
 </main>
@@ -155,11 +163,69 @@ $("preview").onclick=()=>{
   const u=new SpeechSynthesisUtterance("평안히 쉬십시오. 오늘도 수고 많으셨습니다.");tune(u);speechSynthesis.speak(u);
 };
 
+/* Chirp 3 HD: 구글 음성 합성. 이 기기에서 월 90만 자를 넘으면 폰 음성으로 전환 */
+const CAP=900000,player=new Audio();let hdOff=false,stopAudio=null;
+const SILENT="data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+for(const [n,g] of [["Charon","남"],["Orus","남"],["Iapetus","남"],["Umbriel","남"],["Algieba","남"],["Enceladus","남"],["Sulafat","여"],["Vindemiatrix","여"],["Aoede","여"],["Kore","여"]])
+  $("hdVoice").add(new Option(`${n} (${g})`,n));
+$("hdVoice").value=store.get("hdVoice")||"Charon";
+$("ttsKey").value=store.get("ttsKey")||"";
+const month=()=>{const d=new Date();return `used-${d.getFullYear()}-${d.getMonth()+1}`};
+const used=()=>+store.get(month())||0;
+const showUsage=()=>$("usage").textContent=`이 기기의 이번 달 사용: ${used().toLocaleString()}자 / ${CAP.toLocaleString()}자`;
+showUsage();
+const hdReady=()=>!hdOff&&!!$("ttsKey").value.trim();
+async function synth(text){
+  if(used()+text.length>CAP)throw new Error("이번 달 무료 한도에 가까워졌습니다");
+  const r=await fetch("https://texttospeech.googleapis.com/v1/text:synthesize",{method:"POST",
+    headers:{"Content-Type":"application/json","X-Goog-Api-Key":$("ttsKey").value.trim()},
+    body:JSON.stringify({input:{text},voice:{languageCode:"ko-KR",name:"ko-KR-Chirp3-HD-"+$("hdVoice").value},
+      audioConfig:{audioEncoding:"MP3",speakingRate:+$("rate").value}})});
+  if(!r.ok){const j=await r.json().catch(()=>({}));throw new Error(`Chirp 오류 ${r.status} ${j.error?j.error.message:""}`)}
+  const j=await r.json();store.set(month(),used()+text.length);showUsage();
+  return "data:audio/mp3;base64,"+j.audioContent;
+}
+function play(src){
+  return new Promise((ok,no)=>{
+    stopAudio=()=>{stopAudio=null;player.pause();ok()};
+    player.onended=()=>{stopAudio=null;ok()};
+    player.onerror=()=>{stopAudio=null;no(new Error("음성 재생 실패"))};
+    player.src=src;player.play().catch(e=>{stopAudio=null;no(e)});
+  });
+}
+/* 짧은 문장들을 묶어 끊김을 줄임 */
+function group(lines,max=400){
+  const out=[];let cur="";
+  for(const l of lines){if(cur&&cur.length+l.length>=max){out.push(cur);cur=""}cur+=(cur?" ":"")+l}
+  if(cur)out.push(cur);return out;
+}
+/* 여러 줄 낭독. Chirp 은 다음 묶음을 미리 받아 둠 */
+async function read(lines,s){
+  if(hdReady()){
+    const parts=group(lines),get=t=>{const p=synth(t);p.catch(()=>{});return p};
+    let i=0,next=parts.length?get(parts[0]):null;
+    try{
+      for(;i<parts.length;i++){
+        const src=await next;alive(s);
+        next=i+1<parts.length&&hdReady()?get(parts[i+1]):null;
+        $("text").textContent=parts[i];await play(src);alive(s);
+      }
+      return;
+    }catch(e){
+      if(e==="stopped")throw e;
+      alive(s);hdOff=true;$("status").textContent=e.message+" → 폰 음성으로 읽습니다";
+      lines=parts.slice(i);
+    }
+  }
+  for(const l of lines)await say(l,s);
+}
+
 /* 음성 */
 const alive=s=>{if(s!==session)throw "stopped"};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 function say(text,s){
-  alive(s);$("text").textContent=text;
+  alive(s);
+  if(hdReady())return read([text],s);$("text").textContent=text;
   const parts=text.match(/[^.?!。]{1,150}(?:[.?!。]["'”’]*|\s|$)|.{1,150}/g)||[text];
   return parts.reduce((p,part)=>p.then(()=>new Promise(done=>{
     alive(s);
@@ -219,7 +285,7 @@ async function run(s){
     const i=Math.max(0,bible.findIndex(c=>keyOf(c)===$("next").value));
     const c=bible[i];$("status").textContent=label(c);
     await say(label(c)+".",s);
-    for(const v of c.verses)await say(v.replace(/\[[^\]]*\]/g,"").trim(),s);
+    await read(c.verses.map(v=>v.replace(/\[[^\]]*\]/g,"").trim()).filter(Boolean),s);
     const n=bible[i+1];
     if(!n){store.set("next",keyOf(c));await say("저장된 본문의 마지막 장입니다.",s);return}
     $("next").value=keyOf(n);store.set("next",keyOf(n));
@@ -228,7 +294,7 @@ async function run(s){
   }
 }
 function finish(message){
-  session++;speechSynthesis.cancel();
+  session++;speechSynthesis.cancel();if(stopAudio)stopAudio();
   if(yesResolve)yesResolve(false);
   if(wake){wake.release().catch(()=>{});wake=null}
   $("start").hidden=false;$("stop").hidden=true;$("yes").hidden=true;$("text").textContent="";
@@ -237,10 +303,20 @@ function finish(message){
 $("start").onclick=async()=>{
   const s=++session;
   speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(" "));
+  hdOff=false;player.src=SILENT;player.play().catch(()=>{});
   $("start").hidden=true;$("stop").hidden=false;$("settings").open=false;
   if(navigator.wakeLock)navigator.wakeLock.request("screen").then(w=>{if(s===session)wake=w;else w.release()}).catch(()=>{});
   try{await run(s);if(s===session)finish()}
   catch(e){if(s===session)finish(e.message||String(e))}
+};
+$("ttsKey").onchange=e=>store.set("ttsKey",e.target.value.trim());
+$("hdVoice").onchange=e=>store.set("hdVoice",e.target.value);
+$("preview2").onclick=async()=>{
+  if(!$("ttsKey").value.trim())return $("status").textContent="API 키를 넣어 주세요";
+  store.set("ttsKey",$("ttsKey").value.trim());
+  player.src=SILENT;player.play().catch(()=>{});$("status").textContent="목소리를 불러오는 중…";
+  try{await play(await synth("평안히 쉬십시오. 오늘도 수고 많으셨습니다."));$("status").textContent="미리 듣기를 마쳤습니다"}
+  catch(e){$("status").textContent=e.message}
 };
 $("yes").onclick=()=>yesResolve&&yesResolve(true);
 $("stop").onclick=()=>finish();
