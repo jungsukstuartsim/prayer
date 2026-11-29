@@ -1,368 +1,229 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ko">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <meta name="theme-color" content="#000000" />
-  <title>수면 도우미</title>
-  <style>
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-      -webkit-tap-highlight-color: transparent;
-    }
-    html, body {
-      width: 100%;
-      height: 100%;
-      background-color: #000000; /* OLED 완전 소등 블랙 */
-      color: #2b2b2b;            /* 눈부심 없는 극저조도 텍스트 */
-      font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", sans-serif;
-      display: flex;
-      flex-direction: column;
-      justify-content: center;
-      align-items: center;
-      text-align: center;
-      overflow: hidden;
-      user-select: none;
-    }
-    #container {
-      width: 85%;
-      max-width: 420px;
-      padding: 24px;
-    }
-    #status {
-      font-size: 1.15rem;
-      font-weight: 500;
-      line-height: 1.6;
-      color: #333333;
-      margin-bottom: 14px;
-      transition: color 0.5s ease;
-    }
-    #sub-status {
-      font-size: 0.85rem;
-      color: #1f1f1f;
-      line-height: 1.5;
-    }
-    /* 수면 종료 시 텍스트를 더 어둡게 낮춤 */
-    body.sleeping #status {
-      color: #141414;
-    }
-    body.sleeping #sub-status {
-      color: #0d0d0d;
-    }
-  </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#000000">
+<title>기도 앱</title>
+<style>
+body{margin:0;background:#000;color:#b9a98a;font-family:sans-serif;text-align:center}
+main{max-width:520px;margin:auto;padding:20px}
+button,select,input{font-size:20px;border-radius:14px;border:1px solid #554a38;background:#17130d;color:#d8c7a5;padding:14px;box-sizing:border-box}
+.big{display:block;width:100%;font-size:30px;padding:36px 0;margin:14px 0}
+input,select{width:100%;margin:6px 0}
+#status{min-height:2em;font-size:22px;margin:20px 0}
+#text{font-size:19px;line-height:1.7;color:#8d8068;min-height:6em}
+details{margin-top:30px;text-align:left}
+[hidden]{display:none!important}
+</style>
 </head>
 <body>
-  <div id="container">
-    <div id="status">화면을 한 번 터치하여 시작하세요</div>
-    <div id="sub-status">수면 중 눈부심 방지를 위해 화면이 어둡게 유지됩니다</div>
-  </div>
+<main>
+  <div id="status">버튼을 눌러 시작하세요</div>
+  <button id="start" class="big">시작</button>
+  <button id="yes" class="big" hidden>예</button>
+  <button id="stop" class="big" hidden>그만</button>
+  <div id="text"></div>
+  <details id="settings">
+    <summary>설정</summary>
+    <p>OAuth 클라이언트 ID</p>
+    <input id="clientId" placeholder="....apps.googleusercontent.com">
+    <p>기도 제목 목록 (첫 연결 후 표시)</p>
+    <select id="list"></select>
+    <p>다음에 읽을 곳</p>
+    <select id="next"></select>
+    <button id="connect">구글 연결·목록 불러오기</button>
+  </details>
+</main>
+<script src="https://accounts.google.com/gsi/client" async></script>
+<script>
+const BOOKS=("창세기,출애굽기,레위기,민수기,신명기,여호수아기,사사기,룻기,사무엘기상,사무엘기하,열왕기상,열왕기하,역대지상,역대지하,에스라기,느헤미야기,에스더기,욥기,시편,잠언,전도서,아가,이사야서,예레미야서,예레미야애가,에스겔서,다니엘서,호세아서,요엘서,아모스서,오바댜서,요나서,미가서,나훔서,하박국서,스바냐서,학개서,스가랴서,말라기서,마태복음서,마가복음서,누가복음서,요한복음서,사도행전,로마서,고린도전서,고린도후서,갈라디아서,에베소서,빌립보서,골로새서,데살로니가전서,데살로니가후서,디모데전서,디모데후서,디도서,빌레몬서,히브리서,야고보서,베드로전서,베드로후서,요한1서,요한2서,요한3서,유다서,요한계시록").split(",");
+const ALIAS={"여호수아":"여호수아기","마태복음":"마태복음서","마가복음":"마가복음서","누가복음":"누가복음서","요한복음":"요한복음서","요한일서":"요한1서","요한이서":"요한2서","요한삼서":"요한3서"};
+const SCOPE="https://www.googleapis.com/auth/tasks.readonly https://www.googleapis.com/auth/drive.readonly";
+const ANSWER_MS=10000;
+const $=id=>document.getElementById(id);
+const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
 
-  <script>
-    // ▼ 1단계에서 배포한 Google Apps Script 웹 앱 URL을 입력하세요.
-    const GAS_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbwKtJOhZKa4SLn2WLEg2LXMjND5Tv2LI8Pxmbk0ah52ZBCx8yWspu_JYJtbRIkiiM3P/exec";
+/* 본문 분석: 책 이름 줄, "N장/N편" 줄, "절번호 본문" 줄 */
+function parseBible(text){
+  const out=[];let book=null,ch=null;
+  for(let line of text.split(/\r?\n/)){
+    line=line.replace(/^﻿/,"").replace(/^#+\s*/,"").replace(/\\([\[\]!])/g,"$1").trim();
+    if(!line)continue;
+    const key=line.replace(/\s/g,""),name=ALIAS[key]||key;
+    if(BOOKS.includes(name)){book=name;ch=null;continue}
+    const h=line.match(/^(?:시편\s*)?제?\s*(\d+)\s*[장편]$/);
+    if(h&&book){ch={book,num:+h[1],verses:[]};out.push(ch);continue}
+    if(!ch)continue;
+    const v=line.match(/^(\d+(?:[-,]\d+)?)\s+(.*)$/);
+    const body=(v?v[2]:line).trim();
+    if(body)ch.verses.push(body);
+  }
+  const order=c=>BOOKS.indexOf(c.book)*1000+c.num;
+  return out.filter(c=>c.verses.length).sort((a,b)=>order(a)-order(b));
+}
+const label=c=>`${c.book} ${c.num}${c.book==="시편"?"편":"장"}`;
+const keyOf=c=>c.book+"|"+c.num;
 
-    const statusEl = document.getElementById("status");
-    const subStatusEl = document.getElementById("sub-status");
+/* 구글 연결 */
+let token=null,tokenExp=0,bible=[],session=0,wake=null,rec=null,yesResolve=null;
+function getToken(){
+  if(token&&Date.now()<tokenExp)return Promise.resolve(token);
+  const id=$("clientId").value.trim();
+  if(!id){$("settings").open=true;return Promise.reject(new Error("설정에 클라이언트 ID를 넣어 주세요"))}
+  if(!window.google)return Promise.reject(new Error("구글 연결 준비 중입니다. 잠시 후 다시 눌러 주세요"));
+  store.set("clientId",id);
+  return new Promise((ok,no)=>{
+    google.accounts.oauth2.initTokenClient({client_id:id,scope:SCOPE,
+      callback:r=>{if(r.error)return no(new Error(r.error));token=r.access_token;tokenExp=Date.now()+(r.expires_in-120)*1000;ok(token)},
+      error_callback:e=>no(new Error("구글 로그인 창이 닫혔거나 차단되었습니다"))
+    }).requestAccessToken({prompt:""});
+  });
+}
+async function api(url,asText){
+  const r=await fetch(url,{headers:{Authorization:"Bearer "+token}});
+  if(!r.ok){if(r.status===401)token=null;throw new Error("구글 연결 오류 "+r.status)}
+  return asText?r.text():r.json();
+}
+async function pages(base){
+  let items=[],page="";
+  do{const j=await api(base+(page?"&pageToken="+page:""));items=items.concat(j.items||[]);page=j.nextPageToken}while(page);
+  return items;
+}
+async function loadLists(){
+  const lists=await pages("https://tasks.googleapis.com/tasks/v1/users/@me/lists?maxResults=100");
+  const sel=$("list");sel.replaceChildren(...lists.map(l=>new Option(l.title,l.id)));
+  const saved=store.get("list"),guess=lists.find(l=>l.title.includes("기도"));
+  sel.value=lists.some(l=>l.id===saved)?saved:guess?guess.id:"";
+}
+async function loadPrayers(){
+  const id=$("list").value;
+  if(!id){$("settings").open=true;throw new Error("설정에서 기도 제목 목록을 골라 주세요")}
+  store.set("list",id);
+  const t=await pages(`https://tasks.googleapis.com/tasks/v1/lists/${id}/tasks?maxResults=100&showCompleted=false`);
+  return t.filter(x=>x.title).sort((a,b)=>a.position.localeCompare(b.position));
+}
+async function loadBible(){
+  if(bible.length)return;
+  const q=encodeURIComponent("name contains '새번역' and mimeType='application/vnd.google-apps.document' and trashed=false and 'me' in owners");
+  const j=await api(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=100`);
+  let all="";
+  for(const f of j.files.sort((a,b)=>a.name.localeCompare(b.name,"ko",{numeric:true})))
+    all+="\n"+await api(`https://www.googleapis.com/drive/v3/files/${f.id}/export?mimeType=text/plain`,true);
+  bible=parseBible(all);
+  if(!bible.length)throw new Error("새번역 문서에서 성경 본문을 찾지 못했습니다");
+  const sel=$("next");sel.replaceChildren(...bible.map(c=>new Option(label(c),keyOf(c))));
+  const saved=store.get("next");
+  if(bible.some(c=>keyOf(c)===saved))sel.value=saved;
+}
 
-    let wakeLock = null;
-    let isRunning = false;
-    let currentRecognition = null;
+/* 기도 제목을 말하기 좋은 글로 다듬기 */
+function speakable(text){
+  return text
+    .replace(/\(\s*(\d{2})\s*(,\s*([^)]*))?\)/g,(m,y,_,rest)=>`, ${y==="00"?"2000":y}년생${rest?", "+rest:""},`)
+    .split(/\r?\n/).map(l=>l.replace(/^\s*[-•*·]\s*/,"").trim()).filter(Boolean)
+    .map(l=>/[.?!]$/.test(l)?l:l+".").join(" ")
+    .replace(/,\s*(?=[,.])/g,"").replace(/,(\s*(가정|위해))/g,"$1");
+}
 
-    // 1. 화면 꺼짐 방지 (Wake Lock) 제어
-    async function requestWakeLock() {
-      try {
-        if ("wakeLock" in navigator && !wakeLock) {
-          wakeLock = await navigator.wakeLock.request("screen");
-          wakeLock.addEventListener("release", () => {
-            wakeLock = null;
-          });
+/* 음성 */
+const alive=s=>{if(s!==session)throw "stopped"};
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function say(text,s){
+  alive(s);$("text").textContent=text;
+  const parts=text.match(/[^.?!。]{1,150}(?:[.?!。]["'”’]*|\s|$)|.{1,150}/g)||[text];
+  return parts.reduce((p,part)=>p.then(()=>new Promise(done=>{
+    alive(s);
+    const u=new SpeechSynthesisUtterance(part);u.lang="ko-KR";u.rate=0.9;
+    const timer=setTimeout(done,5000+part.length*500);
+    u.onend=u.onerror=()=>{clearTimeout(timer);done()};
+    speechSynthesis.speak(u);
+  })),Promise.resolve()).then(()=>alive(s));
+}
+/* 제한 시간 안에 pattern 에 맞는 말이나 "예" 버튼이 있으면 true */
+function listen(pattern,ms,s,buttonText){
+  alive(s);
+  return new Promise(resolve=>{
+    let done=false;const end=Date.now()+ms;
+    const finish=v=>{if(done)return;done=true;clearTimeout(timer);yesResolve=null;$("yes").hidden=true;if(rec){const r=rec;rec=null;r.abort()}resolve(v)};
+    const timer=setTimeout(()=>finish(false),ms);
+    yesResolve=finish;$("yes").textContent=buttonText;$("yes").hidden=false;
+    $("status").textContent="듣고 있습니다…";
+    const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+    if(!SR){$("status").textContent="음성인식 불가: 버튼을 눌러 주세요";return}
+    const go=()=>{
+      if(done||Date.now()>=end)return;
+      const r=rec=new SR();r.lang="ko-KR";r.interimResults=true;r.maxAlternatives=3;
+      r.onresult=e=>{
+        for(const res of e.results)for(const alt of res){
+          const t=alt.transcript.replace(/[\s.,!?]/g,"");
+          if(/^(아니|그만|됐|괜찮)/.test(t))return finish(false);
+          if(pattern.test(t))return finish(true);
         }
-      } catch (err) {
-        console.warn("Wake Lock 요청 실패:", err);
-      }
-    }
+      };
+      r.onerror=e=>{if(e.error==="not-allowed")$("status").textContent="마이크가 차단됨: 버튼을 눌러 주세요"};
+      r.onend=()=>{if(rec===r&&!done)setTimeout(go,300)};
+      try{r.start()}catch(e){}
+    };
+    go();
+  }).then(v=>{alive(s);return v});
+}
+const YES=/^(예|네|녜|얘|옙|넵|응|그래|좋아)|읽어/;
 
-    async function releaseWakeLock() {
-      try {
-        if (wakeLock) {
-          await wakeLock.release();
-          wakeLock = null;
-        }
-      } catch (err) {
-        console.warn("Wake Lock 해제 실패:", err);
-      }
-    }
-
-    // 백그라운드 전환 후 복귀 시 Wake Lock 재연결
-    document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && isRunning) {
-        requestWakeLock();
-      }
-    });
-
-    function setDisplay(mainText, subText = "", isSleeping = false) {
-      statusEl.textContent = mainText;
-      subStatusEl.textContent = subText;
-      if (isSleeping) {
-        document.body.classList.add("sleeping");
-      } else {
-        document.body.classList.remove("sleeping");
-      }
-    }
-
-    // 2. 차분한 음성 낭독 (TTS)
-    function speak(text, rate = 0.86) {
-      return new Promise((resolve) => {
-        window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(text);
-        utterance.lang = "ko-KR";
-        utterance.rate = rate;   // 수면용으로 약간 느리고 차분하게
-        utterance.pitch = 0.95;  // 톤을 낮춰 편안하게
-
-        utterance.onend = () => resolve();
-        utterance.onerror = () => resolve();
-        window.speechSynthesis.speak(utterance);
-      });
-    }
-
-    function sleep(ms) {
-      return new Promise((resolve) => setTimeout(resolve, ms));
-    }
-
-    // 3. 음성 인식 (STT)
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-
-    // 호출어 대기 ("기도해 주세요")
-    function waitForWakePhrase() {
-      return new Promise((resolve) => {
-        if (!SpeechRecognition) {
-          alert("이 브라우저는 음성 인식을 지원하지 않습니다. 크롬 또는 사파리를 사용해 주세요.");
-          return;
-        }
-
-        let resolved = false;
-        const recognition = new SpeechRecognition();
-        recognition.lang = "ko-KR";
-        recognition.continuous = true;
-        recognition.interimResults = true;
-        currentRecognition = recognition;
-
-        recognition.onresult = (event) => {
-          for (let i = event.resultIndex; i < event.results.length; i++) {
-            const transcript = event.results[i][0].transcript.replace(/\s+/g, "");
-            if (transcript.includes("기도해") || transcript.includes("기도시작")) {
-              if (!resolved) {
-                resolved = true;
-                recognition.stop();
-                resolve();
-              }
-            }
-          }
-        };
-
-        // 모바일 브라우저는 침묵이 길면 인식을 자동 종료하므로 계속 재시작
-        recognition.onend = () => {
-          if (!resolved && isRunning) {
-            try {
-              recognition.start();
-            } catch (e) {}
-          }
-        };
-
-        recognition.onerror = () => {
-          if (!resolved && isRunning) {
-            setTimeout(() => {
-              try { recognition.start(); } catch (e) {}
-            }, 500);
-          }
-        };
-
-        recognition.start();
-      });
-    }
-
-    // 질문 후 "예 / 아니오 / 무응답" 감지 (기본 8초 대기)
-    function listenForYesOrTimeout(timeoutMs = 8500) {
-      return new Promise((resolve) => {
-        if (!SpeechRecognition) {
-          resolve(false);
-          return;
-        }
-
-        let finished = false;
-        const recognition = new SpeechRecognition();
-        recognition.lang = "ko-KR";
-        recognition.continuous = false;
-        recognition.interimResults = true;
-        currentRecognition = recognition;
-
-        const timer = setTimeout(() => {
-          if (!finished) {
-            finished = true;
-            try { recognition.stop(); } catch (e) {}
-            resolve(false); // 대답이 없으면 수면 상태로 간주하여 false 반환
-          }
-        }, timeoutMs);
-
-        recognition.onresult = (event) => {
-          for (let i = event.resultIndex; i < event.results.length; i++) {
-            const transcript = event.results[i][0].transcript.replace(/\s+/g, "");
-            if (
-              transcript.includes("예") ||
-              transcript.includes("네") ||
-              transcript.includes("응") ||
-              transcript.includes("어") ||
-              transcript.includes("읽어")
-            ) {
-              if (!finished) {
-                finished = true;
-                clearTimeout(timer);
-                try { recognition.stop(); } catch (e) {}
-                resolve(true);
-              }
-            } else if (transcript.includes("아니") || transcript.includes("그만")) {
-              if (!finished) {
-                finished = true;
-                clearTimeout(timer);
-                try { recognition.stop(); } catch (e) {}
-                resolve(false);
-              }
-            }
-          }
-        };
-
-        recognition.onerror = () => {
-          // 인식 오류 시 타이머 만료까지 대기하거나 종료
-        };
-
-        recognition.onend = () => {
-          // 제한 시간 내에 말없이 인식이 끊기면 다시 켬
-          if (!finished) {
-            try { recognition.start(); } catch (e) {}
-          }
-        };
-
-        try {
-          recognition.start();
-        } catch (e) {
-          clearTimeout(timer);
-          resolve(false);
-        }
-      });
-    }
-
-    // 4. 백엔드 API 호출
-    async function callGasApi(params) {
-      const query = new URLSearchParams(params).toString();
-      const response = await fetch(`${GAS_WEB_APP_URL}?${query}`);
-      const data = await response.json();
-      if (data.status !== "ok") {
-        throw new Error(data.message || "서버 오류");
-      }
-      return data;
-    }
-
-    // 5. 전체 수면 도우미 시나리오 실행
-    async function startSleepAssistant() {
-      if (isRunning) return;
-      isRunning = true;
-
-      await requestWakeLock();
-      setDisplay("대기 중", "'기도해 주세요'라고 말씀하세요");
-
-      // [단계 2] 호출어 대기
-      await waitForWakePhrase();
-
-      // [단계 3] 구글 태스크 기도제목 전체 낭독
-      setDisplay("기도제목 불러오는 중", "");
-      try {
-        const prayerData = await callGasApi({ action: "getPrayers" });
-        const prayers = prayerData.prayers;
-
-        if (prayers.length === 0) {
-          setDisplay("기도제목 없음", "");
-          await speak("등록된 기도제목이 없습니다.");
-        } else {
-          setDisplay("기도 중", `총 ${prayers.length}개의 기도제목`);
-          await speak("기도제목을 읽어드리겠습니다.");
-          await sleep(1000);
-
-          for (let i = 0; i < prayers.length; i++) {
-            setDisplay("기도 중", `${i + 1} / ${prayers.length}`);
-            await speak(prayers[i], 0.85);
-            await sleep(1800); // 항목 사이 묵상 여백
-          }
-        }
-      } catch (err) {
-        setDisplay("오류 발생", err.message);
-        await speak("기도제목을 가져오는 중 오류가 발생했습니다.");
-        await endSession();
-        return;
-      }
-
-      // [단계 4] 성경 읽기 확인
-      setDisplay("성경을 읽어드릴까요?", "'예'라고 말씀하시면 시작합니다");
-      await speak("성경을 읽어드릴까요?");
-      let wantsBible = await listenForYesOrTimeout(8500);
-
-      if (!wantsBible) {
-        await endSession();
-        return;
-      }
-
-      // [단계 5 & 6] 성경 연속 낭독 루프
-      while (wantsBible && isRunning) {
-        setDisplay("성경 본문 불러오는 중", "");
-        try {
-          const chapterData = await callGasApi({ action: "getChapter" });
-          const chapter = chapterData.chapter;
-
-          setDisplay(chapter.title, "낭독 중");
-          await speak(chapter.title, 0.88);
-          await sleep(1000);
-
-          for (let v = 0; v < chapter.verses.length; v++) {
-            await speak(chapter.verses[v], 0.87);
-            await sleep(400);
-          }
-
-          // 한 장을 끝까지 다 읽었을 때만 진도 저장
-          await callGasApi({ action: "completeChapter", index: chapter.index });
-
-          // 이어 듣기 질문
-          setDisplay("더 읽어드릴까요?", "대답이 없으면 자동으로 종료됩니다");
-          await speak("더 읽어드릴까요?");
-          wantsBible = await listenForYesOrTimeout(8500);
-
-        } catch (err) {
-          setDisplay("오류 발생", err.message);
-          await speak("성경 본문을 불러오지 못했습니다.");
-          break;
-        }
-      }
-
-      await endSession();
-    }
-
-    // 6. 종료 및 화면 잠금 방지 해제
-    async function endSession() {
-      isRunning = false;
-      window.speechSynthesis.cancel();
-      if (currentRecognition) {
-        try { currentRecognition.stop(); } catch (e) {}
-      }
-      await releaseWakeLock(); // 화면 꺼짐 방지 해제 -> 폰 설정에 따라 화면 자동 소등
-      setDisplay("읽기 종료", "다시 시작하려면 화면을 터치하세요", true);
-    }
-
-    // 첫 화면 터치 시 실행 (모바일 오디오/마이크 권한 활성화)
-    document.body.addEventListener("click", () => {
-      if (!isRunning) {
-        startSleepAssistant();
-      }
-    });
-  </script>
+/* 진행 */
+async function run(s){
+  $("status").textContent="구글에 연결 중…";
+  await getToken();alive(s);
+  if(!$("list").options.length)await loadLists();
+  alive(s);
+  await say("말씀하세요.",s);
+  if(!await listen(/기도/,20000,s,"기도해 주세요"))return;
+  $("status").textContent="기도 제목";
+  const prayers=await loadPrayers();alive(s);
+  if(!prayers.length)await say("저장된 기도 제목이 없습니다.",s);
+  for(const p of prayers){await say(speakable(p.title+"\n"+(p.notes||"")),s);await sleep(2500);alive(s)}
+  await say("성경을 읽어드릴까요?",s);
+  if(!await listen(YES,ANSWER_MS,s,"예"))return;
+  $("status").textContent="성경을 불러오는 중…";
+  await loadBible();alive(s);
+  while(true){
+    const i=Math.max(0,bible.findIndex(c=>keyOf(c)===$("next").value));
+    const c=bible[i];$("status").textContent=label(c);
+    await say(label(c)+".",s);
+    for(const v of c.verses)await say(v.replace(/\[[^\]]*\]/g,"").trim(),s);
+    const n=bible[i+1];
+    if(!n){store.set("next",keyOf(c));await say("저장된 본문의 마지막 장입니다.",s);return}
+    $("next").value=keyOf(n);store.set("next",keyOf(n));
+    await say("더 읽어드릴까요?",s);
+    if(!await listen(YES,ANSWER_MS,s,"예"))return;
+  }
+}
+function finish(message){
+  session++;speechSynthesis.cancel();
+  if(yesResolve)yesResolve(false);
+  if(wake){wake.release().catch(()=>{});wake=null}
+  $("start").hidden=false;$("stop").hidden=true;$("yes").hidden=true;$("text").textContent="";
+  $("status").textContent=message||"마쳤습니다. 편히 주무세요";
+}
+$("start").onclick=async()=>{
+  const s=++session;
+  speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(" "));
+  $("start").hidden=true;$("stop").hidden=false;$("settings").open=false;
+  if(navigator.wakeLock)navigator.wakeLock.request("screen").then(w=>{if(s===session)wake=w;else w.release()}).catch(()=>{});
+  try{await run(s);if(s===session)finish()}
+  catch(e){if(s===session)finish(e.message||String(e))}
+};
+$("yes").onclick=()=>yesResolve&&yesResolve(true);
+$("stop").onclick=()=>finish();
+$("connect").onclick=async()=>{
+  try{await getToken();await loadLists();await loadBible();$("status").textContent=`연결 완료: 성경 ${bible.length}개 장`}
+  catch(e){$("status").textContent=e.message}
+};
+$("list").onchange=e=>store.set("list",e.target.value);
+$("next").onchange=e=>store.set("next",e.target.value);
+document.addEventListener("visibilitychange",()=>{if(document.hidden&&!$("stop").hidden&&Date.now()<tokenExp)finish("화면이 꺼지거나 가려져 멈췄습니다")});
+$("clientId").value=store.get("clientId")||"";
+if(!$("clientId").value)$("settings").open=true;
+</script>
 </body>
 </html>
