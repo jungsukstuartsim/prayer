@@ -14,6 +14,8 @@ input,select{width:100%;margin:6px 0}
 #status{min-height:2em;font-size:22px;margin:20px 0}
 #text{font-size:19px;line-height:1.7;color:#8d8068;min-height:6em}
 details{margin-top:30px;text-align:left}
+#nav{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin:10px 0}
+#nav button{font-size:22px;padding:22px 0}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -22,7 +24,14 @@ details{margin-top:30px;text-align:left}
   <div id="status">버튼을 눌러 시작하세요</div>
   <button id="start" class="big">시작</button>
   <button id="yes" class="big" hidden>예</button>
-  <button id="stop" class="big" hidden>그만</button>
+  <div id="nav" hidden>
+    <button data-cmd="back">⏮ 뒤로</button>
+    <button data-cmd="pause" id="pause">⏸ 일시정지</button>
+    <button data-cmd="next">다음 ⏭</button>
+    <button data-cmd="home">처음으로</button>
+    <button data-cmd="bible">성경읽기</button>
+    <button data-cmd="stop" id="stop">그만</button>
+  </div>
   <div id="text"></div>
   <details id="settings">
     <summary>설정</summary>
@@ -47,6 +56,8 @@ details{margin-top:30px;text-align:left}
     <p id="usage"></p>
     <button id="preview2">Chirp 목소리 미리 듣기</button>
     <hr>
+    <label><input id="live" type="checkbox" style="width:auto"> 낭독 중에도 음성 명령 듣기 (시험 기능)</label>
+    <p>일시정지·질문 때는 항상 듣습니다. 명령: 처음으로, 뒤로, 다음, 잠깐, 계속, 성경읽기, 그만</p>
     <button id="connect">구글 연결·목록 불러오기</button>
   </details>
 </main>
@@ -81,7 +92,7 @@ const label=c=>`${c.book} ${c.num}${c.book==="시편"?"편":"장"}`;
 const keyOf=c=>c.book+"|"+c.num;
 
 /* 구글 연결 */
-let token=null,tokenExp=0,bible=[],session=0,wake=null,rec=null,yesResolve=null;
+let token=null,tokenExp=0,bible=[],session=0,wake=null,rec=null;
 function getToken(){
   if(token&&Date.now()<tokenExp)return Promise.resolve(token);
   const id=$("clientId").value.trim();
@@ -176,6 +187,7 @@ const showUsage=()=>$("usage").textContent=`이 기기의 이번 달 사용: ${u
 showUsage();
 const hdReady=()=>!hdOff&&!!$("ttsKey").value.trim();
 async function synth(text){
+  if(!/^[\x21-\x7e]+$/.test($("ttsKey").value.trim()))throw new Error("API 키 칸에 다른 글자가 섞여 있습니다");
   if(used()+text.length>CAP)throw new Error("이번 달 무료 한도에 가까워졌습니다");
   const r=await fetch("https://texttospeech.googleapis.com/v1/text:synthesize",{method:"POST",
     headers:{"Content-Type":"application/json","X-Goog-Api-Key":$("ttsKey").value.trim()},
@@ -190,7 +202,7 @@ function play(src){
     stopAudio=()=>{stopAudio=null;player.pause();ok()};
     player.onended=()=>{stopAudio=null;ok()};
     player.onerror=()=>{stopAudio=null;no(new Error("음성 재생 실패"))};
-    player.src=src;player.play().catch(e=>{stopAudio=null;no(e)});
+    player.src=src;player.play().catch(e=>{if(paused)return;stopAudio=null;no(e)});
   });
 }
 /* 짧은 문장들을 묶어 끊김을 줄임 */
@@ -208,7 +220,8 @@ async function read(lines,s){
       for(;i<parts.length;i++){
         const src=await next;alive(s);
         next=i+1<parts.length&&hdReady()?get(parts[i+1]):null;
-        $("text").textContent=parts[i];await play(src);alive(s);
+        await gate();alive(s);
+        $("text").textContent=parts[i];speaking=true;updateMic();await play(src);alive(s);speaking=false;updateMic();
       }
       return;
     }catch(e){
@@ -223,92 +236,183 @@ async function read(lines,s){
 /* 음성 */
 const alive=s=>{if(s!==session)throw "stopped"};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-function say(text,s){
+async function say(text,s){
   alive(s);
-  if(hdReady())return read([text],s);$("text").textContent=text;
+  if(hdReady())return read([text],s);
+  $("text").textContent=text;
   const parts=text.match(/[^.?!。]{1,150}(?:[.?!。]["'”’]*|\s|$)|.{1,150}/g)||[text];
-  return parts.reduce((p,part)=>p.then(()=>new Promise(done=>{
-    alive(s);
-    const u=new SpeechSynthesisUtterance(part);tune(u);
-    const timer=setTimeout(done,5000+part.length*600);
-    u.onend=u.onerror=()=>{clearTimeout(timer);done()};
-    speechSynthesis.speak(u);
-  })),Promise.resolve()).then(()=>alive(s));
+  for(let i=0;i<parts.length;i++){
+    await gate();alive(s);
+    const before=pauses,part=parts[i];speaking=true;updateMic();
+    await new Promise(done=>{
+      const u=new SpeechSynthesisUtterance(part);tune(u);
+      const timer=setTimeout(done,5000+part.length*600);
+      u.onend=u.onerror=()=>{clearTimeout(timer);done()};
+      speechSynthesis.speak(u);
+    });
+    alive(s);speaking=false;updateMic();
+    if(pauses!==before)i--;   /* 폰 음성은 멈춘 문장부터 다시 */
+  }
 }
-/* 제한 시간 안에 pattern 에 맞는 말이나 "예" 버튼이 있으면 true */
-function listen(pattern,ms,s,buttonText){
+/* 일시정지, 음성 명령 */
+let paused=false,pauses=0,waiters=[],speaking=false,asking=null,running=false,recMode=null,pauseTimer=null,cursor={mode:"start"},prayers=null;
+const gate=()=>paused?new Promise(r=>waiters.push(r)):Promise.resolve();
+const wait=async(ms,s)=>{await sleep(ms);await gate();alive(s)};
+const YES=/^(예|네|녜|얘|옙|넵|응|그래|좋아)|읽어/;
+const COMMANDS=[["home",/^처음(으로)?(가|가줘)?$/],["back",/^(뒤로|이전|이전으로)(가|가줘)?$/],["next",/^다음(으로|장)?$/],
+  ["pause",/^(잠깐|잠깐만|잠시만|멈춰|멈춰줘|일시정지|정지|포즈|pause)$/i],["resume",/^(계속|계속해|계속해줘|이어서)$/],
+  ["bible",/^성경(읽기|읽어|읽어줘|읽어주세요)?$/],["stop",/^(그만|그만해|그만읽어)$/]];
+function heard(t,mode){
+  const c=COMMANDS.find(x=>x[1].test(t));
+  if(c){command(c[0]);return true}
+  if(mode==="live")return false;
+  if(paused){if(YES.test(t)){command("resume");return true}return false}
+  if(!asking)return false;
+  if(/^(아니|됐|괜찮)/.test(t)){asking.answer(false);return true}
+  if(asking.pattern.test(t)){asking.answer(true);return true}
+  return false;
+}
+const micMode=()=>!running?null:paused?"cmd":asking?"ask":speaking&&$("live").checked?"live":null;
+function updateMic(){
+  const want=micMode(),SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(rec&&recMode!==want){const r=rec;rec=null;r.abort()}
+  if(!want||rec||!SR)return;
+  const r=rec=new SR();recMode=want;r.lang="ko-KR";r.interimResults=true;r.maxAlternatives=3;
+  r.onresult=e=>{
+    if(rec!==r)return;
+    for(let i=e.resultIndex||0;i<e.results.length;i++){
+      const res=e.results[i];
+      if(want==="live"&&!res.isFinal)continue;
+      for(const alt of res)if(heard(alt.transcript.replace(/[\s.,!?]/g,""),want)){if(rec===r){rec=null;r.abort();setTimeout(updateMic,300)}return}
+    }
+  };
+  r.onerror=e=>{if(e.error==="not-allowed"){$("live").checked=false;$("status").textContent="마이크가 차단됨: 버튼을 눌러 주세요"}};
+  r.onend=()=>{if(rec===r){rec=null;setTimeout(updateMic,300)}};
+  try{r.start()}catch(e){rec=null}
+}
+/* 제한 시간 안에 대답하면 true. 일시정지 중에는 시간을 세지 않음 */
+function ask(pattern,ms,s,buttonText){
   alive(s);
   return new Promise(resolve=>{
-    let done=false;const end=Date.now()+ms;
-    const finish=v=>{if(done)return;done=true;clearTimeout(timer);yesResolve=null;$("yes").hidden=true;if(rec){const r=rec;rec=null;r.abort()}resolve(v)};
-    const timer=setTimeout(()=>finish(false),ms);
-    yesResolve=finish;$("yes").textContent=buttonText;$("yes").hidden=false;
-    $("status").textContent="듣고 있습니다…";
-    const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-    if(!SR){$("status").textContent="음성인식 불가: 버튼을 눌러 주세요";return}
-    const go=()=>{
-      if(done||Date.now()>=end)return;
-      const r=rec=new SR();r.lang="ko-KR";r.interimResults=true;r.maxAlternatives=3;
-      r.onresult=e=>{
-        for(const res of e.results)for(const alt of res){
-          const t=alt.transcript.replace(/[\s.,!?]/g,"");
-          if(/^(아니|그만|됐|괜찮)/.test(t))return finish(false);
-          if(pattern.test(t))return finish(true);
-        }
-      };
-      r.onerror=e=>{if(e.error==="not-allowed")$("status").textContent="마이크가 차단됨: 버튼을 눌러 주세요"};
-      r.onend=()=>{if(rec===r&&!done)setTimeout(go,300)};
-      try{r.start()}catch(e){}
-    };
-    go();
+    let timer;
+    const a=asking={pattern,
+      answer(v){if(asking!==a)return;clearTimeout(timer);asking=null;$("yes").hidden=true;updateMic();resolve(v)},
+      hold(){clearTimeout(timer)},
+      go(){clearTimeout(timer);timer=setTimeout(()=>a.answer(false),ms);$("status").textContent="듣고 있습니다…"}};
+    $("yes").textContent=buttonText;$("yes").hidden=false;a.go();updateMic();
   }).then(v=>{alive(s);return v});
 }
-const YES=/^(예|네|녜|얘|옙|넵|응|그래|좋아)|읽어/;
+function setPaused(v){
+  if(!running||paused===v)return;
+  paused=v;clearTimeout(pauseTimer);
+  $("pause").textContent=v?"▶ 계속":"⏸ 일시정지";
+  if(v){
+    pauses++;speaking=false;if(asking)asking.hold();
+    player.pause();speechSynthesis.cancel();
+    $("status").textContent="일시정지";
+    pauseTimer=setTimeout(()=>finish(),600000);
+  }else{
+    $("status").textContent="계속합니다";
+    if(stopAudio){speaking=true;player.play().catch(()=>{})}
+    if(asking)asking.go();
+    waiters.splice(0).forEach(r=>r());
+  }
+  updateMic();
+}
 
 /* 진행 */
-async function run(s){
+async function flow(pos,s){
   $("status").textContent="구글에 연결 중…";
   await getToken();alive(s);
   if(!$("list").options.length)await loadLists();
   alive(s);
-  await say("말씀하세요.",s);
-  if(!await listen(/기도/,20000,s,"기도해 주세요"))return;
-  $("status").textContent="기도 제목";
-  const prayers=await loadPrayers();alive(s);
-  if(!prayers.length)await say("저장된 기도 제목이 없습니다.",s);
-  for(const p of prayers){await say(speakable(p.title+"\n"+(p.notes||"")),s);await sleep(2500);alive(s)}
-  await say("성경을 읽어드릴까요?",s);
-  if(!await listen(YES,ANSWER_MS,s,"예"))return;
+  let {mode,i}=pos;
+  if(mode==="start"){
+    cursor={mode};
+    await say("말씀하세요.",s);
+    if(!await ask(/기도/,20000,s,"기도해 주세요"))return;
+    mode="prayer";i=0;
+  }
+  if(mode==="prayer"){
+    if(!prayers){const list=await loadPrayers();alive(s);prayers=list}
+    if(!prayers.length)await say("저장된 기도 제목이 없습니다.",s);
+    for(;i<prayers.length;i++){
+      cursor={mode,i};$("status").textContent=`기도 제목 ${i+1}/${prayers.length}`;
+      await say(speakable(prayers[i].title+"\n"+(prayers[i].notes||"")),s);await wait(2500,s);
+    }
+    mode="ask";
+  }
+  if(mode==="ask"){
+    cursor={mode};
+    await say("성경을 읽어드릴까요?",s);
+    if(!await ask(YES,ANSWER_MS,s,"예"))return;
+    mode="bible";i=undefined;
+  }
   $("status").textContent="성경을 불러오는 중…";
   await loadBible();alive(s);
-  while(true){
-    const i=Math.max(0,bible.findIndex(c=>keyOf(c)===$("next").value));
-    const c=bible[i];$("status").textContent=label(c);
+  const mark=()=>Math.max(0,bible.findIndex(c=>keyOf(c)===$("next").value));
+  if(i===undefined)i=mark();
+  for(i=Math.min(Math.max(i,0),bible.length-1);;i++){
+    const c=bible[i];cursor={mode:"bible",i};$("status").textContent=label(c);
     await say(label(c)+".",s);
     await read(c.verses.map(v=>v.replace(/\[[^\]]*\]/g,"").trim()).filter(Boolean),s);
     const n=bible[i+1];
-    if(!n){store.set("next",keyOf(c));await say("저장된 본문의 마지막 장입니다.",s);return}
-    $("next").value=keyOf(n);store.set("next",keyOf(n));
+    /* 읽은 곳 저장: 지난 장을 다시 들어도 진도는 뒤로 가지 않음 */
+    if(i+1>mark()){const k=keyOf(n||c);$("next").value=k;store.set("next",k)}
+    if(!n){await say("저장된 본문의 마지막 장입니다.",s);return}
     await say("더 읽어드릴까요?",s);
-    if(!await listen(YES,ANSWER_MS,s,"예"))return;
+    if(!await ask(YES,ANSWER_MS,s,"예"))return;
   }
 }
+/* 진행 중인 것을 모두 멈춤 */
+function halt(){
+  session++;paused=false;speaking=false;waiters=[];clearTimeout(pauseTimer);
+  if(asking){const a=asking;a.answer(false)}
+  speechSynthesis.cancel();if(stopAudio)stopAudio();
+  $("pause").textContent="⏸ 일시정지";$("yes").hidden=true;
+}
+async function jump(pos){
+  halt();const s=session;cursor=pos;updateMic();
+  try{await flow(pos,s);if(s===session)finish()}
+  catch(e){if(s===session)finish(e.message||String(e))}
+}
 function finish(message){
-  session++;speechSynthesis.cancel();if(stopAudio)stopAudio();
-  if(yesResolve)yesResolve(false);
+  running=false;halt();updateMic();
   if(wake){wake.release().catch(()=>{});wake=null}
-  $("start").hidden=false;$("stop").hidden=true;$("yes").hidden=true;$("text").textContent="";
+  $("start").hidden=false;$("nav").hidden=true;$("text").textContent="";
   $("status").textContent=message||"마쳤습니다. 편히 주무세요";
 }
-$("start").onclick=async()=>{
-  const s=++session;
+function command(name){
+  if(!running)return;
+  const {mode,i}=cursor,count=prayers?prayers.length:0;
+  if(name==="stop")return finish();
+  if(name==="pause")return setPaused(!paused);
+  if(name==="resume")return setPaused(false);
+  if(name==="home")return jump({mode:"prayer",i:0});
+  if(name==="bible")return jump({mode:"bible"});
+  if(name==="back"){
+    if(mode==="bible")return jump({mode,i:i-1});
+    if(mode==="ask")return jump({mode:"prayer",i:Math.max(0,count-1)});
+    return jump({mode:"prayer",i:Math.max(0,(i||0)-1)});
+  }
+  if(name==="next"){
+    if(mode==="bible")return jump({mode,i:i+1});
+    if(mode==="ask")return jump({mode:"bible"});
+    if(mode==="start")return jump({mode:"prayer",i:0});
+    return jump(i+1<count?{mode,i:i+1}:{mode:"ask"});
+  }
+}
+$("start").onclick=()=>{
   speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(" "));
   hdOff=false;player.src=SILENT;player.play().catch(()=>{});
-  $("start").hidden=true;$("stop").hidden=false;$("settings").open=false;
-  if(navigator.wakeLock)navigator.wakeLock.request("screen").then(w=>{if(s===session)wake=w;else w.release()}).catch(()=>{});
-  try{await run(s);if(s===session)finish()}
-  catch(e){if(s===session)finish(e.message||String(e))}
+  running=true;prayers=null;
+  $("start").hidden=true;$("nav").hidden=false;$("settings").open=false;
+  if(navigator.wakeLock)navigator.wakeLock.request("screen").then(w=>{if(running)wake=w;else w.release()}).catch(()=>{});
+  jump({mode:"start"});
 };
+for(const b of document.querySelectorAll("[data-cmd]"))b.onclick=()=>command(b.dataset.cmd);
+$("live").checked=store.get("live")==="1";
+$("live").onchange=e=>{store.set("live",e.target.checked?"1":"0");updateMic()};
 $("ttsKey").onchange=e=>store.set("ttsKey",e.target.value.trim());
 $("hdVoice").onchange=e=>store.set("hdVoice",e.target.value);
 $("preview2").onclick=async()=>{
@@ -318,15 +422,14 @@ $("preview2").onclick=async()=>{
   try{await play(await synth("평안히 쉬십시오. 오늘도 수고 많으셨습니다."));$("status").textContent="미리 듣기를 마쳤습니다"}
   catch(e){$("status").textContent=e.message}
 };
-$("yes").onclick=()=>yesResolve&&yesResolve(true);
-$("stop").onclick=()=>finish();
+$("yes").onclick=()=>{if(paused)setPaused(false);if(asking)asking.answer(true)};
 $("connect").onclick=async()=>{
   try{await getToken();await loadLists();await loadBible();$("status").textContent=`연결 완료: 성경 ${bible.length}개 장`}
   catch(e){$("status").textContent=e.message}
 };
 $("list").onchange=e=>store.set("list",e.target.value);
 $("next").onchange=e=>store.set("next",e.target.value);
-document.addEventListener("visibilitychange",()=>{if(document.hidden&&!$("stop").hidden&&Date.now()<tokenExp)finish("화면이 꺼지거나 가려져 멈췄습니다")});
+document.addEventListener("visibilitychange",()=>{if(document.hidden&&running&&Date.now()<tokenExp)finish("화면이 꺼지거나 가려져 멈췄습니다")});
 $("clientId").value=store.get("clientId")||"";
 if(!$("clientId").value)$("settings").open=true;
 </script>
