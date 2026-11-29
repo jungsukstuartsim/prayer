@@ -32,6 +32,13 @@ details{margin-top:30px;text-align:left}
     <select id="list"></select>
     <p>다음에 읽을 곳</p>
     <select id="next"></select>
+    <p>목소리 (폰에 있는 한국어 음성)</p>
+    <select id="voice"></select>
+    <p>음높이 <span id="pitchVal"></span> (낮을수록 차분)</p>
+    <input id="pitch" type="range" min="0.5" max="1.2" step="0.05">
+    <p>속도 <span id="rateVal"></span></p>
+    <input id="rate" type="range" min="0.6" max="1.1" step="0.05">
+    <button id="preview">목소리 미리 듣기</button>
     <button id="connect">구글 연결·목록 불러오기</button>
   </details>
 </main>
@@ -126,6 +133,28 @@ function speakable(text){
     .replace(/,\s*(?=[,.])/g,"").replace(/,(\s*(가정|위해))/g,"$1");
 }
 
+/* 목소리 설정 */
+const koVoices=()=>(speechSynthesis.getVoices?speechSynthesis.getVoices():[]).filter(v=>/^ko/i.test(v.lang));
+function tune(u){
+  u.lang="ko-KR";u.pitch=+$("pitch").value;u.rate=+$("rate").value;
+  const v=koVoices().find(v=>v.voiceURI===$("voice").value);if(v)u.voice=v;
+}
+function fillVoices(){
+  const sel=$("voice");
+  sel.replaceChildren(new Option("폰 기본 음성",""),...koVoices().map(v=>new Option(v.name,v.voiceURI)));
+  sel.value=store.get("voice")||"";if(sel.selectedIndex<0)sel.value="";
+}
+for(const [id,def] of [["pitch",0.8],["rate",0.85]]){
+  const el=$(id),show=()=>$(id+"Val").textContent=el.value;
+  el.value=store.get(id)||def;show();el.oninput=()=>{store.set(id,el.value);show()};
+}
+fillVoices();speechSynthesis.onvoiceschanged=fillVoices;
+$("voice").onchange=e=>store.set("voice",e.target.value);
+$("preview").onclick=()=>{
+  speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance("평안히 쉬십시오. 오늘도 수고 많으셨습니다.");tune(u);speechSynthesis.speak(u);
+};
+
 /* 음성 */
 const alive=s=>{if(s!==session)throw "stopped"};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
@@ -134,8 +163,8 @@ function say(text,s){
   const parts=text.match(/[^.?!。]{1,150}(?:[.?!。]["'”’]*|\s|$)|.{1,150}/g)||[text];
   return parts.reduce((p,part)=>p.then(()=>new Promise(done=>{
     alive(s);
-    const u=new SpeechSynthesisUtterance(part);u.lang="ko-KR";u.rate=0.9;
-    const timer=setTimeout(done,5000+part.length*500);
+    const u=new SpeechSynthesisUtterance(part);tune(u);
+    const timer=setTimeout(done,5000+part.length*600);
     u.onend=u.onerror=()=>{clearTimeout(timer);done()};
     speechSynthesis.speak(u);
   })),Promise.resolve()).then(()=>alive(s));
