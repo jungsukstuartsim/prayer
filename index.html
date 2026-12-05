@@ -72,8 +72,9 @@ details{margin-top:30px;text-align:left}
     <p id="usage"></p>
     <button id="preview2">Chirp 목소리 미리 듣기</button>
     <hr>
+    <label><input id="mic" type="checkbox" style="width:auto"> 질문에 목소리로 대답 (끄면 "예" 버튼만 사용, 알림음 없음)</label>
     <label><input id="live" type="checkbox" style="width:auto"> 낭독 중에도 음성 명령 듣기 (시험 기능)</label>
-    <p>일시정지·질문 때는 항상 듣습니다. 명령: 기도제목, 성경, 책, 처음으로, 뒤로, 다음, 잠깐, 계속, 그만</p>
+    <p>일시정지 중에는 마이크가 꺼집니다(버튼으로 계속). 명령: 기도제목, 성경, 책, 처음으로, 뒤로, 다음, 잠깐, 계속, 그만</p>
     <button id="connect">구글 연결·목록 불러오기</button>
   </details>
 </main>
@@ -177,6 +178,7 @@ async function loadBible(){
 /* 기도 제목을 말하기 좋은 글로 다듬기 */
 function speakable(text){
   return text
+    .replace(/[#＃]+/g,"")   /* 제목 표시 # 는 읽지 않음 */
     .replace(/\(\s*(\d{2})\s*(,\s*([^)]*))?\)/g,(m,y,_,rest)=>`, ${y==="00"?"2000":y}년생${rest?", "+rest:""},`)
     .split(/\r?\n/).map(l=>l.replace(/^\s*[-•*·]\s*/,"").trim()).filter(Boolean)
     .map(l=>/[.?!]$/.test(l)?l:l+".").join(" ")
@@ -467,12 +469,13 @@ function heard(t,mode){
   if(asking.pattern.test(t)){asking.answer(true);return true}
   return false;
 }
-const micMode=()=>!running?null:paused?"cmd":asking?"ask":speaking&&$("live").checked?"live":null;
+/* 일시정지 중에는 마이크를 켜지 않음: 폰이 듣기를 다시 시작할 때마다 나는 알림음을 막기 위해 */
+const micMode=()=>!running||paused?null:asking&&$("mic").checked?"ask":speaking&&$("live").checked?"live":null;
 function updateMic(){
   const want=micMode(),SR=window.SpeechRecognition||window.webkitSpeechRecognition;
   if(rec&&recMode!==want){const r=rec;rec=null;r.abort()}
   if(!want||rec||!SR)return;
-  const r=rec=new SR();recMode=want;r.lang="ko-KR";r.interimResults=true;r.maxAlternatives=3;
+  const r=rec=new SR();recMode=want;r.lang="ko-KR";r.interimResults=true;r.continuous=want==="ask";r.maxAlternatives=3;
   r.onresult=e=>{
     if(rec!==r)return;
     for(let i=e.resultIndex||0;i<e.results.length;i++){
@@ -636,6 +639,8 @@ $("delBook").onclick=async()=>{
   await refreshSources();$("bookState").textContent="삭제했습니다";
 };
 setMode(store.get("mode")||"prayer");refreshSources();
+$("mic").checked=store.get("mic")!=="0";
+$("mic").onchange=e=>{store.set("mic",e.target.checked?"1":"0");updateMic()};
 $("live").checked=store.get("live")==="1";
 $("live").onchange=e=>{store.set("live",e.target.checked?"1":"0");updateMic()};
 $("ttsKey").onchange=e=>store.set("ttsKey",e.target.value.trim());
