@@ -109,23 +109,36 @@ const label=c=>`${c.book} ${c.num}${c.book==="시편"?"편":"장"}`;
 const keyOf=c=>c.book+"|"+c.num;
 
 /* 구글 연결 */
-let token=null,tokenExp=0,bible=[],session=0,wake=null,rec=null;
+/* 로그인은 한 번만: 토큰(1시간)을 기기에 저장해 두고, 만료되면 계정 선택 없이 조용히 새로 받음 */
+let token=store.get("tok")||null,tokenExp=+store.get("tokExp")||0,bible=[],session=0,wake=null,rec=null,authBusy=false;
+if(Date.now()>=tokenExp)token=null;
+async function rememberAccount(){
+  if(store.get("hint"))return;
+  try{
+    const r=await fetch("https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)",{headers:{Authorization:"Bearer "+token}});
+    const e=r.ok&&(await r.json()).user;if(e&&e.emailAddress)store.set("hint",e.emailAddress);
+  }catch(e){}
+}
 function getToken(){
   if(token&&Date.now()<tokenExp)return Promise.resolve(token);
   const id=$("clientId").value.trim();
   if(!id){$("settings").open=true;return Promise.reject(new Error("설정에 클라이언트 ID를 넣어 주세요"))}
   if(!window.google)return Promise.reject(new Error("구글 연결 준비 중입니다. 잠시 후 다시 눌러 주세요"));
   store.set("clientId",id);
+  authBusy=true;
   return new Promise((ok,no)=>{
     google.accounts.oauth2.initTokenClient({client_id:id,scope:SCOPE,
-      callback:r=>{if(r.error)return no(new Error(r.error));token=r.access_token;tokenExp=Date.now()+(r.expires_in-120)*1000;ok(token)},
-      error_callback:e=>no(new Error("구글 로그인 창이 닫혔거나 차단되었습니다"))
-    }).requestAccessToken({prompt:""});
+      callback:r=>{
+        authBusy=false;if(r.error)return no(new Error(r.error));
+        token=r.access_token;tokenExp=Date.now()+(r.expires_in-120)*1000;
+        store.set("tok",token);store.set("tokExp",String(tokenExp));rememberAccount();ok(token)},
+      error_callback:e=>{authBusy=false;no(new Error("구글 로그인 창이 닫혔거나 차단되었습니다"))}
+    }).requestAccessToken(store.get("hint")?{prompt:"",hint:store.get("hint")}:{prompt:""});
   });
 }
 async function api(url,asText){
   const r=await fetch(url,{headers:{Authorization:"Bearer "+token}});
-  if(!r.ok){if(r.status===401)token=null;throw new Error("구글 연결 오류 "+r.status)}
+  if(!r.ok){if(r.status===401){token=null;store.set("tok","")}throw new Error("구글 연결 오류 "+r.status)}
   return asText?r.text():r.json();
 }
 async function pages(base){
@@ -255,7 +268,7 @@ async function read(lines,s){
 let syncFile=null,syncChain=Promise.resolve();
 async function drive(url,opt={}){
   const r=await fetch(url,{...opt,headers:{Authorization:"Bearer "+token,...opt.headers}});
-  if(!r.ok){if(r.status===401)token=null;throw new Error("진도 공유 오류 "+r.status)}
+  if(!r.ok){if(r.status===401){token=null;store.set("tok","")}throw new Error("진도 공유 오류 "+r.status)}
   return r.json();
 }
 async function syncNow(){
@@ -504,11 +517,13 @@ function setPaused(v){
 
 /* 진행 */
 async function flow(pos,s){
-  $("status").textContent="구글에 연결 중…";
-  await getToken();alive(s);
-  if(!$("list").options.length)await loadLists();
-  alive(s);
   let {mode,i}=pos;
+  if(mode!=="book"){   /* 전자책은 구글 없이 이 기기에서만 읽음 */
+    $("status").textContent="구글에 연결 중…";
+    await getToken();alive(s);
+    if(!$("list").options.length)await loadLists();
+    alive(s);
+  }
   if(mode==="prayer"){
     setMode("prayer");
     if(!prayers){const list=await loadPrayers();alive(s);prayers=list}
@@ -642,7 +657,7 @@ $("next").onchange=async e=>{
   const k=e.target.value;saveNext(k);
   try{await getToken();await sync()}catch(err){$("syncState").textContent=err.message}
 };
-document.addEventListener("visibilitychange",()=>{if(document.hidden&&running&&Date.now()<tokenExp)finish("화면이 꺼지거나 가려져 멈췄습니다")});
+document.addEventListener("visibilitychange",()=>{if(document.hidden&&running&&!authBusy)finish("화면이 꺼지거나 가려져 멈췄습니다")});
 $("clientId").value=store.get("clientId")||CLIENT_ID;
 if(!store.get("list"))$("settings").open=true;
 </script>
