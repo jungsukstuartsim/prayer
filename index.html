@@ -16,22 +16,31 @@ input,select{width:100%;margin:6px 0}
 details{margin-top:30px;text-align:left}
 #nav{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin:10px 0}
 #nav button{font-size:22px;padding:22px 0}
+#nav [data-cmd=home]{grid-column:span 2}
+#pick{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin:10px 0 4px}
+#pick button{font-size:26px;padding:30px 0}
+#pick button.on{background:#3a2f1c;border-color:#d8c7a5;color:#fff4d8}
+#pickInfo{font-size:16px;color:#8d8068;min-height:1.5em;margin:6px 0 14px}
 [hidden]{display:none!important}
 </style>
 </head>
 <body>
 <main>
-  <div id="status">버튼을 눌러 시작하세요</div>
-  <button id="start" class="big">시작</button>
-  <button id="yes" class="big" hidden>예</button>
-  <div id="nav" hidden>
+  <div id="pick">
+    <button data-item="prayer">기도제목</button>
+    <button data-item="bible">성경</button>
+    <button data-item="book">전자책</button>
+  </div>
+  <div id="pickInfo"></div>
+  <div id="nav">
     <button data-cmd="back">⏮ 뒤로</button>
     <button data-cmd="pause" id="pause">⏸ 일시정지</button>
     <button data-cmd="next">다음 ⏭</button>
     <button data-cmd="home">처음으로</button>
-    <button data-cmd="bible">이어읽기</button>
     <button data-cmd="stop" id="stop">그만</button>
   </div>
+  <div id="status">읽을 것을 눌러 주세요</div>
+  <button id="yes" class="big" hidden>예</button>
   <div id="text"></div>
   <details id="settings">
     <summary>설정</summary>
@@ -42,7 +51,7 @@ details{margin-top:30px;text-align:left}
     <p>다음에 읽을 곳 (모든 기기 공유)</p>
     <select id="next"></select>
     <p id="syncState"></p>
-    <p>읽을 것</p>
+    <p>읽을 전자책 (여러 권일 때 고르기)</p>
     <select id="source"></select>
     <button id="addBook">전자책(EPUB) 추가</button>
     <button id="delBook">선택한 전자책 삭제</button>
@@ -64,7 +73,7 @@ details{margin-top:30px;text-align:left}
     <button id="preview2">Chirp 목소리 미리 듣기</button>
     <hr>
     <label><input id="live" type="checkbox" style="width:auto"> 낭독 중에도 음성 명령 듣기 (시험 기능)</label>
-    <p>일시정지·질문 때는 항상 듣습니다. 명령: 처음으로, 뒤로, 다음, 잠깐, 계속, 성경읽기, 그만</p>
+    <p>일시정지·질문 때는 항상 듣습니다. 명령: 기도제목, 성경, 책, 처음으로, 뒤로, 다음, 잠깐, 계속, 그만</p>
     <button id="connect">구글 연결·목록 불러오기</button>
   </details>
 </main>
@@ -149,6 +158,7 @@ async function loadBible(){
   const sel=$("next");sel.replaceChildren(...bible.map(c=>new Option(label(c),keyOf(c))));
   const saved=store.get("next");
   if(bible.some(c=>keyOf(c)===saved))sel.value=saved;
+  showInfo();
 }
 
 /* 기도 제목을 말하기 좋은 글로 다듬기 */
@@ -270,7 +280,7 @@ function sync(){
   return syncChain=syncChain.then(syncNow).then(()=>$("syncState").textContent="진도 공유: 완료",
     e=>$("syncState").textContent="진도 공유 안 됨 (이 기기에는 저장됨): "+e.message);
 }
-function saveNext(k){$("next").value=k;store.set("next",k);store.set("nextAt",Date.now())}
+function saveNext(k){$("next").value=k;store.set("next",k);store.set("nextAt",Date.now());showInfo()}
 
 /* 음성 */
 const alive=s=>{if(s!==session)throw "stopped"};
@@ -295,7 +305,24 @@ async function say(text,s){
 }
 /* ===== 전자책(EPUB): 기기 안에서만 읽고 저장 ===== */
 const CHUNK=2000;
-const source=()=>$("source").value.startsWith("book:")?"book":"bible";
+let booksCache=[];
+/* 기도 제목이 끝난 뒤 이어서 권하는 것: 마지막으로 고른 성경 또는 전자책 */
+const follow=()=>store.get("last")==="book"&&$("source").value?"book":"bible";
+function setMode(m){
+  store.set("mode",m);if(m!=="prayer")store.set("last",m);
+  for(const b of document.querySelectorAll("[data-item]"))b.classList.toggle("on",b.dataset.item===m);
+  showInfo();
+}
+function showInfo(){
+  const m=store.get("mode")||"prayer",el=$("pickInfo");
+  if(m==="prayer"){const p=+store.get("ppos")||0;el.textContent=p>0?`기도 제목 ${p+1}번째부터`:"기도 제목 처음부터"}
+  else if(m==="bible"){const o=$("next").selectedOptions[0];el.textContent=o&&o.text?`성경 ${o.text}부터`:"성경 · 지난번에 이어서"}
+  else{
+    const id=$("source").value.slice(5),b=booksCache.find(x=>x.id===id);
+    if(!b)el.textContent="설정에서 전자책을 먼저 추가해 주세요";
+    else{const i=Math.min(+store.get("bpos-"+id)||0,b.chunks.length-1);el.textContent=`${b.title} · ${Math.round(b.chunks[i].at/b.chars*100)}%부터`}
+  }
+}
 const idb=()=>new Promise((ok,no)=>{const r=indexedDB.open("prayer",1);r.onupgradeneeded=()=>r.result.createObjectStore("books",{keyPath:"id"});r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
 async function idbDo(mode,fn){
   const db=await idb();
@@ -303,9 +330,11 @@ async function idbDo(mode,fn){
 }
 async function refreshSources(){
   let books=[];try{books=await idbDo("readonly",st=>st.getAll())||[]}catch(e){}
+  booksCache=books;
   const sel=$("source");
-  sel.replaceChildren(new Option("성경 (새번역)","bible"),...books.map(b=>new Option(b.title,"book:"+b.id)));
-  const v=store.get("source");sel.value=[...sel.options].some(o=>o.value===v)?v:"bible";
+  sel.replaceChildren(...(books.length?books.map(b=>new Option(b.title,"book:"+b.id)):[new Option("추가된 전자책 없음","")]));
+  const v=store.get("source");sel.value=[...sel.options].some(o=>o.value===v)?v:sel.options[0].value;
+  showInfo();
 }
 async function unzip(buf){
   const dv=new DataView(buf),u8=new Uint8Array(buf);
@@ -383,6 +412,7 @@ async function parseEpub(file){
 }
 async function readBook(startI,s){
   const id=$("source").value.slice(5);
+  if(!id)throw new Error("설정에서 전자책(EPUB)을 먼저 추가해 주세요");
   const book=await idbDo("readonly",st=>st.get(id));
   if(!book)throw new Error("전자책을 찾지 못했습니다. 설정에서 다시 추가해 주세요");
   const n=book.chunks.length,key="bpos-"+id,mark=()=>+store.get(key)||0;
@@ -393,25 +423,27 @@ async function readBook(startI,s){
     await say(i>0?`${book.title}. 지난번에 이어서${c.title?", "+c.title:""}, 전체의 ${pct}퍼센트 지점부터 읽겠습니다.`:`${book.title}. 처음부터 읽겠습니다.`,s);
   }
   for(;;i++){
-    const c=book.chunks[i];cursor={mode:"book",i};
+    const c=book.chunks[i];cursor={mode:"book",i,cur:i};
     $("status").textContent=`${book.title} ${i+1}/${n}`;
     await read(c.lines,s);
-    if(i+1>mark())store.set(key,String(i+1));
+    if(i+1>mark()){store.set(key,String(i+1));showInfo()}
     if(i+1>=n){await say("책의 마지막입니다.",s);return}
-    cursor={mode:"book",i:i+1};   /* 질문 중 "뒤로"는 방금 들은 부분을 다시, "다음"은 이어서 */
+    cursor={mode:"book",i:i+1,cur:i};   /* 질문 중 "뒤로"는 방금 들은 부분을 다시, "다음"은 이어서 */
     await say("더 읽어드릴까요?",s);
     if(!await ask(YES,ANSWER_MS,s,"예"))return;
   }
 }
 
 /* 일시정지, 음성 명령 */
-let paused=false,pauses=0,waiters=[],speaking=false,asking=null,running=false,recMode=null,pauseTimer=null,cursor={mode:"start"},prayers=null;
+let paused=false,pauses=0,waiters=[],speaking=false,asking=null,running=false,recMode=null,pauseTimer=null,cursor={mode:"idle"},prayers=null;
 const gate=()=>paused?new Promise(r=>waiters.push(r)):Promise.resolve();
 const wait=async(ms,s)=>{await sleep(ms);await gate();alive(s)};
 const YES=/^(예|네|녜|얘|옙|넵|응|그래|좋아)|읽어/;
 const COMMANDS=[["home",/^처음(으로)?(가|가줘)?$/],["back",/^(뒤로|이전|이전으로)(가|가줘)?$/],["next",/^다음(으로|장)?$/],
   ["pause",/^(잠깐|잠깐만|잠시만|멈춰|멈춰줘|일시정지|정지|포즈|pause)$/i],["resume",/^(계속|계속해|계속해줘|이어서)$/],
-  ["bible",/^((성경|책|전자책)(읽기|읽어|읽어줘|읽어주세요)?|이어읽기)$/],["stop",/^(그만|그만해|그만읽어)$/]];
+  ["prayer",/^기도(제목)?(읽기|해|해줘|해주세요|읽어|읽어줘|읽어주세요)?$/],
+  ["bible",/^성경(읽기|읽어|읽어줘|읽어주세요)?$/],["book",/^(책|전자책)(읽기|읽어|읽어줘|읽어주세요)?$/],
+  ["current",/^이어읽기$/],["stop",/^(그만|그만해|그만읽어)$/]];
 function heard(t,mode){
   const c=COMMANDS.find(x=>x[1].test(t));
   if(c){command(c[0]);return true}
@@ -477,41 +509,44 @@ async function flow(pos,s){
   if(!$("list").options.length)await loadLists();
   alive(s);
   let {mode,i}=pos;
-  if(mode==="start"){
-    cursor={mode};
-    await say("말씀하세요.",s);
-    if(!await ask(/기도/,20000,s,"기도해 주세요"))return;
-    mode="prayer";i=0;
-  }
   if(mode==="prayer"){
+    setMode("prayer");
     if(!prayers){const list=await loadPrayers();alive(s);prayers=list}
-    if(!prayers.length)await say("저장된 기도 제목이 없습니다.",s);
+    if(!prayers.length){await say("저장된 기도 제목이 없습니다.",s);return}
+    if(i===undefined){
+      const mark=+store.get("ppos")||0;i=mark<prayers.length?mark:0;
+      if(i>0)await say(`지난번에 이어서 ${i+1}번째 기도 제목부터 드리겠습니다.`,s);
+    }
     for(;i<prayers.length;i++){
       cursor={mode,i};$("status").textContent=`기도 제목 ${i+1}/${prayers.length}`;
-      await say(speakable(prayers[i].title+"\n"+(prayers[i].notes||"")),s);await wait(2500,s);
+      await say(speakable(prayers[i].title+"\n"+(prayers[i].notes||"")),s);
+      store.set("ppos",i+1<prayers.length?String(i+1):"0");showInfo();
+      await wait(2500,s);
     }
     mode="ask";
   }
   if(mode==="ask"){
     cursor={mode};
-    await say(source()==="book"?"책을 읽어드릴까요?":"성경을 읽어드릴까요?",s);
+    await say(follow()==="book"?"책을 읽어드릴까요?":"성경을 읽어드릴까요?",s);
     if(!await ask(YES,ANSWER_MS,s,"예"))return;
-    mode=source();i=undefined;
+    mode=follow();i=undefined;
   }
-  if(mode==="book"){await readBook(i,s);return}
+  if(mode==="book"){setMode("book");await readBook(i,s);return}
+  setMode("bible");
   $("status").textContent="성경을 불러오는 중…";
   await loadBible();alive(s);
   await sync();alive(s);
   const mark=()=>Math.max(0,bible.findIndex(c=>keyOf(c)===$("next").value));
   if(i===undefined)i=mark();
   for(i=Math.min(Math.max(i,0),bible.length-1);;i++){
-    const c=bible[i];cursor={mode:"bible",i};$("status").textContent=label(c);
+    const c=bible[i];cursor={mode:"bible",i,cur:i};$("status").textContent=label(c);
     await say(label(c)+".",s);
     await read(c.verses.map(v=>v.replace(/\[[^\]]*\]/g,"").trim()).filter(Boolean),s);
     const n=bible[i+1];
     /* 읽은 곳 저장: 지난 장을 다시 들어도 진도는 뒤로 가지 않음 */
     if(i+1>mark()){saveNext(keyOf(n||c));sync()}
     if(!n){await say("저장된 본문의 마지막 장입니다.",s);return}
+    cursor={mode:"bible",i:i+1,cur:i};
     await say("더 읽어드릴까요?",s);
     if(!await ask(YES,ANSWER_MS,s,"예"))return;
   }
@@ -531,8 +566,8 @@ async function jump(pos){
 function finish(message){
   running=false;halt();updateMic();
   if(wake){wake.release().catch(()=>{});wake=null}
-  $("start").hidden=false;$("nav").hidden=true;$("text").textContent="";
-  $("status").textContent=message||"마쳤습니다. 편히 주무세요";
+  $("text").textContent="";
+  $("status").textContent=message||"마쳤습니다. 편히 주무세요";showInfo();
 }
 function command(name){
   if(!running)return;
@@ -540,47 +575,52 @@ function command(name){
   if(name==="stop")return finish();
   if(name==="pause")return setPaused(!paused);
   if(name==="resume")return setPaused(false);
-  if(name==="home")return jump({mode:"prayer",i:0});
-  if(name==="bible")return jump({mode:source()});
+  if(name==="prayer"||name==="bible"||name==="book")return jump({mode:name});
+  if(name==="current")return jump({mode:store.get("mode")||"prayer"});
+  if(name==="home"){
+    if(mode==="bible"||mode==="book")return jump({mode,i:cursor.cur===undefined?i:cursor.cur});   /* 지금 장·부분을 처음부터 */
+    return jump({mode:"prayer",i:0});
+  }
   if(name==="back"){
     if(mode==="bible"||mode==="book")return jump({mode,i:i-1});
     if(mode==="ask")return jump({mode:"prayer",i:Math.max(0,count-1)});
     return jump({mode:"prayer",i:Math.max(0,(i||0)-1)});
   }
   if(name==="next"){
-    if(mode==="bible"||mode==="book")return jump({mode,i:i+1});
-    if(mode==="ask")return jump({mode:source()});
-    if(mode==="start")return jump({mode:"prayer",i:0});
-    return jump(i+1<count?{mode,i:i+1}:{mode:"ask"});
+    if(mode==="bible"||mode==="book")return jump({mode,i:cursor.cur!==undefined&&i!==cursor.cur?i:i+1});   /* 질문 중이면 이미 다음 칸 */
+    if(mode==="ask")return jump({mode:follow()});
+    if(i+1<count)return jump({mode,i:i+1});
+    store.set("ppos","0");return jump({mode:"ask"});
   }
 }
-$("start").onclick=()=>{
+function pick(m){
+  if(running)return jump({mode:m});   /* 읽는 중에 바꾸면 그쪽의 지난 위치부터 */
   speechSynthesis.cancel();speechSynthesis.speak(new SpeechSynthesisUtterance(" "));
   hdOff=false;player.src=SILENT;player.play().catch(()=>{});
-  running=true;prayers=null;
-  $("start").hidden=true;$("nav").hidden=false;$("settings").open=false;
+  running=true;prayers=null;$("settings").open=false;
   if(navigator.wakeLock)navigator.wakeLock.request("screen").then(w=>{if(running)wake=w;else w.release()}).catch(()=>{});
-  jump({mode:"start"});
-};
+  jump({mode:m});
+}
+for(const b of document.querySelectorAll("[data-item]"))b.onclick=()=>pick(b.dataset.item);
 for(const b of document.querySelectorAll("[data-cmd]"))b.onclick=()=>command(b.dataset.cmd);
-$("source").onchange=e=>store.set("source",e.target.value);
+$("source").onchange=e=>{store.set("source",e.target.value);showInfo()};
 $("addBook").onclick=()=>$("bookFile").click();
 $("bookFile").onchange=async e=>{
   const f=e.target.files[0];e.target.value="";if(!f)return;
   $("bookState").textContent="전자책을 읽는 중입니다…";
   try{
     const b=await parseEpub(f);await idbDo("readwrite",st=>st.put(b));await refreshSources();
-    $("source").value="book:"+b.id;store.set("source","book:"+b.id);
+    $("source").value="book:"+b.id;store.set("source","book:"+b.id);setMode("book");
     $("bookState").textContent=`추가됨: ${b.title} (${b.chars.toLocaleString()}자, ${b.chunks.length}부분)`;
   }catch(err){$("bookState").textContent=err.message||String(err)}
 };
 $("delBook").onclick=async()=>{
-  const v=$("source").value;if(!v.startsWith("book:"))return $("bookState").textContent="삭제할 전자책을 먼저 고르세요";
+  const v=$("source").value;if(!v.startsWith("book:"))return $("bookState").textContent="삭제할 전자책이 없습니다";
   if(!confirm("이 전자책과 읽은 위치를 이 기기에서 삭제할까요?"))return;
   await idbDo("readwrite",st=>st.delete(v.slice(5)));try{localStorage.removeItem("bpos-"+v.slice(5))}catch(e){}
   await refreshSources();$("bookState").textContent="삭제했습니다";
 };
-refreshSources();
+setMode(store.get("mode")||"prayer");refreshSources();
 $("live").checked=store.get("live")==="1";
 $("live").onchange=e=>{store.set("live",e.target.checked?"1":"0");updateMic()};
 $("ttsKey").onchange=e=>store.set("ttsKey",e.target.value.trim());
